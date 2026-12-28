@@ -5,26 +5,28 @@ using MediaAPI_Utilities.Models;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Add services to the container.
-
 builder.Services.AddControllers();
-// Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
-var configurationSection = builder.Configuration.GetSection(nameof(AppSettings));
-builder.Services.Configure<AppSettings>(configurationSection);
+builder.Services.AddOptions<AppSettings>()
+    .BindConfiguration(nameof(AppSettings))
+    .Validate(settings => !string.IsNullOrWhiteSpace(settings.Path), "AppSettings:Path must be set")
+    // A relative path is relative to the project folder, so the app runs from any clone.
+    .PostConfigure<IHostEnvironment>((settings, environment) =>
+    {
+        if (!string.IsNullOrWhiteSpace(settings.Path))
+        {
+            settings.Path = Path.GetFullPath(settings.Path, environment.ContentRootPath);
+        }
+    })
+    .ValidateOnStart();
 
-var appSettings = new AppSettings();
-builder.Configuration.GetSection(nameof(AppSettings)).Bind(appSettings);
-
-//Registering IFileStorage dependency
-builder.Services.AddScoped<IFileStorage, FileStorage>();
-builder.Services.AddSingleton(new FileSystemWatcherService(appSettings.Path));
+builder.Services.AddSingleton<IFileStorage, FileStorage>();
+builder.Services.AddHostedService<FileSystemWatcherService>();
 
 var app = builder.Build();
 
-// Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
@@ -38,3 +40,6 @@ app.UseAuthorization();
 app.MapControllers();
 
 app.Run();
+
+// Lets the test project start the app.
+public partial class Program;

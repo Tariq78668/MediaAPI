@@ -1,8 +1,5 @@
 using MediaAPI_Service.Interfaces;
-using MediaAPI_Utilities.Models;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Options;
-using static System.Net.WebRequestMethods;
 
 namespace MediaAPI.Controllers
 {
@@ -10,37 +7,52 @@ namespace MediaAPI.Controllers
     [Route("[controller]")]
     public class MediaController : ControllerBase
     {
-        private readonly IFileStorage fileStorage;
-        private readonly AppSettings _appSettings;
+        private const long MaxFileSize = 500L * 1024 * 1024; // 500 MB
+        private const long MaxRequestSize = 2 * MaxFileSize;
 
-        public MediaController(IFileStorage fileStorage, IOptions<AppSettings> appSettings)
+        private readonly IFileStorage _fileStorage;
+
+        public MediaController(IFileStorage fileStorage)
         {
-            this.fileStorage = fileStorage;
-            this._appSettings = appSettings.Value;
+            _fileStorage = fileStorage;
         }
 
+        // Without these two attributes ASP.NET Core rejects anything over about 30 MB
+        // before the 500 MB check below is ever reached.
         [HttpPost("upload")]
-        public async Task<IActionResult> UploadFile(List<IFormFile> files)
+        [RequestSizeLimit(MaxRequestSize)]
+        [RequestFormLimits(MultipartBodyLengthLimit = MaxRequestSize)]
+        public async Task<IActionResult> UploadFile(List<IFormFile> files, CancellationToken cancellationToken)
         {
             if (files == null || files.Count == 0)
             {
                 return BadRequest("Invalid file");
             }
 
+            // Check everything first, so a problem with one file never leaves half an upload behind.
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var file in files)
             {
-                if (file.Length > 500 * 1024 * 1024) // 500MB
+                if (!_fileStorage.IsValidFileName(file.FileName))
                 {
-                    return BadRequest($"{file.Name} file size exceeds the limit");
+                    return BadRequest("A file has an invalid name");
                 }
 
-                if (fileStorage.FileExists(file.FileName))
+                if (file.Length > MaxFileSize)
                 {
-                    return Ok($"{file.Name} file already exists");
+                    return BadRequest($"{file.FileName} file size exceeds the limit");
                 }
 
-                using var stream = file.OpenReadStream();
-                await fileStorage.StoreFileAsync(stream, file.FileName);
+                if (!names.Add(file.FileName) || _fileStorage.FileExists(file.FileName))
+                {
+                    return Conflict($"{file.FileName} file already exists");
+                }
+            }
+
+            foreach (var file in files)
+            {
+                await using var stream = file.OpenReadStream();
+                await _fileStorage.StoreFileAsync(stream, file.FileName, cancellationToken);
             }
 
             return Ok("File uploaded successfully");
@@ -49,15 +61,7 @@ namespace MediaAPI.Controllers
         [HttpGet("list")]
         public IActionResult ListFiles()
         {
-            var files = Directory.GetFiles(_appSettings.Path);
-            var fileInfos = files.Select(file => new
-            {
-                Name = Path.GetFileName(file),
-                Size = new FileInfo(file).Length,
-                Date = System.IO.File.GetLastWriteTime(file)
-            });
-
-            return Ok(fileInfos);
+            return Ok(_fileStorage.ListFiles());
         }
     }
 }
